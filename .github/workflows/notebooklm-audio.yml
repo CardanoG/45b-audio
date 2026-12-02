@@ -10,7 +10,10 @@ name: Daily audio (NotebookLM)
 
 on:
   schedule:
-    - cron: "35 5 * * *"   # 06:35 in Prague in winter, 07:35 in summer
+    # 07:00 in Prague all year: GitHub cron is UTC, so both times are scheduled and the `gate` job lets
+    # through only the one that falls in the 07:00 hour in Prague.
+    - cron: "0 5 * * *"
+    - cron: "0 6 * * *"
   workflow_dispatch:
     inputs:
       day:
@@ -26,7 +29,25 @@ permissions:
   pages: write
 
 jobs:
+  gate:
+    runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.g.outputs.run }}
+    steps:
+      - id: g
+        run: |
+          HOUR="$(TZ=Europe/Prague date +%H)"
+          echo "Prague hour: $HOUR, event: $GITHUB_EVENT_NAME"
+          if [[ "$GITHUB_EVENT_NAME" != "schedule" || "$HOUR" == "07" ]]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "Not the 07:00 Prague slot, skipping."
+          fi
+
   audio:
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 150
     steps:
