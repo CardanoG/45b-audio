@@ -1,0 +1,120 @@
+# Daily Czech audio briefings for https://45b.cz, made in NotebookLM from the cloud (no PC needed).
+#
+# The dedicated Google account's durable master token (secret NOTEBOOKLM_MASTER_TOKEN_JSON) mints a fresh
+# NotebookLM session on every run. tools/generate_audio.py of CardanoG/cardano-cesky builds one notebook per
+# briefing, generates the Czech audio overview, downloads it and deletes the notebook.
+# Only today's files are published: the `audio` branch is re-created on every run, so older audio and any
+# history disappear. GitHub Pages serves that branch, and the website reads audio.json from there
+# (the site's Publish workflow runs again at 06:30 and 07:30 UTC to pick it up).
+name: Daily audio (NotebookLM)
+
+on:
+  schedule:
+    - cron: "35 5 * * *"   # 06:35 in Prague in winter, 07:35 in summer
+  workflow_dispatch:
+    inputs:
+      day:
+        description: "Day YYYY-MM-DD (default: today in Prague)"
+        required: false
+
+concurrency:
+  group: daily-audio
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pages: write
+
+jobs:
+  audio:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - name: Get the website sources
+        uses: actions/checkout@v4
+        with:
+          repository: CardanoG/cardano-cesky
+          path: site
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install notebooklm-py
+        run: pip install --quiet "notebooklm-py[headless]==0.8.6"
+
+      - name: Wait for today's briefings (up to 90 minutes)
+        id: day
+        env:
+          DAY_INPUT: ${{ github.event.inputs.day }}
+        run: |
+          DAY="${DAY_INPUT:-$(TZ=Europe/Prague date +%F)}"
+          echo "day=$DAY" >> "$GITHUB_OUTPUT"
+          for i in $(seq 1 18); do
+            git -C site pull -q --ff-only
+            if [[ -s "site/briefing/$DAY.html" && -s "site/briefing/makro/$DAY.html" ]]; then
+              echo "Briefings for $DAY found."
+              exit 0
+            fi
+            echo "Waiting for briefings for $DAY ($i/18)"
+            sleep 300
+          done
+          echo "Some briefings are still missing, continuing with what exists."
+
+      - name: Sign in to NotebookLM with the master token
+        env:
+          NOTEBOOKLM_MASTER_TOKEN_JSON: ${{ secrets.NOTEBOOKLM_MASTER_TOKEN_JSON }}
+        run: |
+          if [[ -z "$NOTEBOOKLM_MASTER_TOKEN_JSON" ]]; then
+            echo "The secret NOTEBOOKLM_MASTER_TOKEN_JSON is not set." >&2
+            exit 1
+          fi
+          umask 077
+          mkdir -p ~/.notebooklm/profiles/default
+          printf '%s' "$NOTEBOOKLM_MASTER_TOKEN_JSON" > ~/.notebooklm/profiles/default/master_token.json
+          chmod 600 ~/.notebooklm/profiles/default/master_token.json
+          unset NOTEBOOKLM_MASTER_TOKEN_JSON
+          notebooklm login --master-token-refresh
+          notebooklm auth check --test
+          notebooklm usage --categories || true
+
+      - name: Generate the audio
+        env:
+          DAY: ${{ steps.day.outputs.day }}
+        run: |
+          mkdir -p public
+          for topic in cardano-midnight makro; do
+            python site/tools/generate_audio.py --feed "$topic" --day "$DAY" --output-dir public \
+              || echo "::warning::$topic failed"
+          done
+          python - <<'PY'
+          import json, os
+          day = os.environ["DAY"]
+          files = {}
+          for key, topic in (("x", "cardano-midnight"), ("m", "makro")):
+              path = f"public/{topic}/{day}.m4a"
+              if os.path.isfile(path) and os.path.getsize(path) > 1024:
+                  files[key] = f"{topic}/{day}.m4a"
+          if not files:
+              raise SystemExit("No audio was produced")
+          manifest = {"day": day, "base": "https://cardanog.github.io/45b-audio/", "files": files}
+          with open("public/audio.json", "w", encoding="utf-8") as f:
+              f.write(json.dumps(manifest) + "\n")
+          print(manifest)
+          PY
+
+      - name: Publish only today's files to the audio branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DAY: ${{ steps.day.outputs.day }}
+        run: |
+          cd public
+          touch .nojekyll
+          printf "Today's Czech audio briefings for https://45b.cz. This branch is re-created every day.\n" > README.md
+          git init -q -b audio
+          git add -A
+          git -c user.name=github-actions[bot] -c user.email=41898282+github-actions[bot]@users.noreply.github.com \
+            commit -q -m "Audio $DAY"
+          git push -q -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" audio
+          ls -la
+          gh api --method POST "repos/${GITHUB_REPOSITORY}/pages/builds" --silent || echo "Pages build request failed"
