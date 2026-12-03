@@ -24,6 +24,10 @@ on:
       day:
         description: "Day YYYY-MM-DD (default: today in Prague)"
         required: false
+      auto:
+        description: "true = automatic start from the website (same window and guard as the schedule)"
+        required: false
+        default: "false"
 
 concurrency:
   group: daily-audio
@@ -42,11 +46,14 @@ jobs:
       - id: g
         env:
           GH_TOKEN: ${{ github.token }}
+          AUTO: ${{ github.event.inputs.auto }}
         run: |
           HOUR="$(TZ=Europe/Prague date +%H)"
           DAY="$(TZ=Europe/Prague date +%F)"
           echo "Prague time: $DAY hour $HOUR, event: $GITHUB_EVENT_NAME"
-          if [[ "$GITHUB_EVENT_NAME" != "schedule" ]]; then
+          # A manual start always runs. The schedule and the automatic start from the website
+          # (audio-trigger.yml in CardanoG/cardano-cesky, input auto=true) use the window and the guard.
+          if [[ "$GITHUB_EVENT_NAME" != "schedule" && "$AUTO" != "true" ]]; then
             echo "run=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
