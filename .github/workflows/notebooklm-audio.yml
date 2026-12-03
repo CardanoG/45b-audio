@@ -10,10 +10,15 @@ name: Daily audio (NotebookLM)
 
 on:
   schedule:
-    # 07:00 in Prague all year: GitHub cron is UTC, so both times are scheduled and the `gate` job lets
-    # through only the one that falls in the 07:00 hour in Prague.
-    - cron: "0 5 * * *"
-    - cron: "0 6 * * *"
+    # About 07:00 in Prague all year. GitHub cron is UTC, drops or delays runs that start exactly on the hour,
+    # and may skip a run altogether, so several off-peak times are scheduled. The `gate` job lets a scheduled
+    # run through only in the 07:00-08:59 Prague hours and only while today's audio is not yet published
+    # (the `audio` branch has a commit "Audio <day>"), so extra triggers end quickly and cost nothing.
+    - cron: "7 5 * * *"
+    - cron: "37 5 * * *"
+    - cron: "7 6 * * *"
+    - cron: "37 6 * * *"
+    - cron: "7 7 * * *"
   workflow_dispatch:
     inputs:
       day:
@@ -35,14 +40,28 @@ jobs:
       run: ${{ steps.g.outputs.run }}
     steps:
       - id: g
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           HOUR="$(TZ=Europe/Prague date +%H)"
-          echo "Prague hour: $HOUR, event: $GITHUB_EVENT_NAME"
-          if [[ "$GITHUB_EVENT_NAME" != "schedule" || "$HOUR" == "07" ]]; then
+          DAY="$(TZ=Europe/Prague date +%F)"
+          echo "Prague time: $DAY hour $HOUR, event: $GITHUB_EVENT_NAME"
+          if [[ "$GITHUB_EVENT_NAME" != "schedule" ]]; then
             echo "run=true" >> "$GITHUB_OUTPUT"
-          else
+            exit 0
+          fi
+          if [[ "$HOUR" != "07" && "$HOUR" != "08" ]]; then
             echo "run=false" >> "$GITHUB_OUTPUT"
-            echo "Not the 07:00 Prague slot, skipping."
+            echo "Outside the 07:00-08:59 Prague window, skipping."
+            exit 0
+          fi
+          LAST="$(gh api "repos/${GITHUB_REPOSITORY}/commits/audio" --jq .commit.message 2>/dev/null || true)"
+          echo "Last audio commit: $LAST"
+          if [[ "$LAST" == "Audio $DAY"* ]]; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "Today's audio is already published, skipping."
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
           fi
 
   audio:
