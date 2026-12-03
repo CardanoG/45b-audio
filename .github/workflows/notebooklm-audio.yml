@@ -57,9 +57,9 @@ jobs:
             echo "run=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if [[ "$HOUR" != "07" && "$HOUR" != "08" ]]; then
+          if (( 10#$HOUR < 5 || 10#$HOUR > 12 )); then
             echo "run=false" >> "$GITHUB_OUTPUT"
-            echo "Outside the 07:00-08:59 Prague window, skipping."
+            echo "Outside the 05:00-12:59 Prague window, skipping."
             exit 0
           fi
           LAST="$(gh api "repos/${GITHUB_REPOSITORY}/commits/audio" --jq .commit.message 2>/dev/null || true)"
@@ -75,8 +75,16 @@ jobs:
     needs: gate
     if: needs.gate.outputs.run == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 240
     steps:
+      - name: Wait until 07:00 in Prague
+        run: |
+          # Started early by Grok's morning commit: give the 06:00 fact-check time to finish its corrections.
+          while (( 10#$(TZ=Europe/Prague date +%H) < 7 )); do
+            echo "Prague time $(TZ=Europe/Prague date +%H:%M), waiting for 07:00"
+            sleep 300
+          done
+
       - name: Get the website sources
         uses: actions/checkout@v4
         with:
